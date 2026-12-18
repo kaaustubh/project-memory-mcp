@@ -263,6 +263,12 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
 
 ## Changelog
 
+### v1.12.3
+- **Change:** worklog retention default is now **30 days** (was 10). `WORKLOG_KEEP_DAYS`
+  still overrides it. Ten days only covered a long weekend; a month means a holiday or a
+  monthly/sprint retro is still in range, and a day file is a few KB so the disk cost is
+  nil. Pruning still happens on `check_in`, and the floor is still 2 days.
+
 ### v1.12.2
 - **Security/deps:** cleared the whole backlog of dependency advisories in one pass.
   `@modelcontextprotocol/sdk` ^1.0.0 → **^1.32.3** and `zod` ^3.23.0 → **^4.6.7**, plus
@@ -352,7 +358,7 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
   in `ROOT/.worklog/YYYY-MM-DD.json` — local-time stamps with offset, multiple
   check-in/checkout segments per day (lunch breaks), and a forgotten checkout is auto-closed
   and reconstructed from timestamps at the next check-in. Entries are pruned after
-  `WORKLOG_KEEP_DAYS` (default 10): deliberately ephemeral, unlike the append-only memory files.
+  `WORKLOG_KEEP_DAYS` (default 30): deliberately ephemeral, unlike the append-only memory files.
 
 ### v1.10.0
 - **Feature:** `install` now also registers **Kimi Code CLI** (`~/.kimi-code/mcp.json`, or

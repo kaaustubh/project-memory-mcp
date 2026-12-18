@@ -141,10 +141,12 @@ function syncInitiativePointer(project, slug, title, status) {
 // end and stores a summary composed from EVIDENCE harvested off disk (git commits across
 // all repos, uncommitted WIP, memory writes, initiative progress) — never from the closing
 // agent's recollection, because a day usually spans sessions and clients that agent never
-// saw. Files older than WORKLOG_KEEP_DAYS (default 10 — long enough to bridge a long
-// weekend) are pruned on check_in. This is the server's first deliberately-deleting
-// feature: unlike the append-only memory files, a worklog is ephemeral by nature.
-const WORKLOG_KEEP_DAYS = Math.max(2, parseInt(process.env.WORKLOG_KEEP_DAYS || "10", 10) || 10);
+// saw. Files older than WORKLOG_KEEP_DAYS (default 30 — a month, so a holiday or a
+// sprint/monthly retro is still in range; the original 10 only covered a long weekend)
+// are pruned on check_in. This is the server's first deliberately-deleting feature:
+// unlike the append-only memory files, a worklog is ephemeral by nature. A day file is a
+// few KB, so a month of them is negligible on disk.
+const WORKLOG_KEEP_DAYS = Math.max(2, parseInt(process.env.WORKLOG_KEEP_DAYS || "30", 10) || 30);
 // The standup summary is passed through a prose-cleanup SKILL before it's stored, so it
 // doesn't read as generated text. An MCP server cannot invoke a skill itself (skills live
 // in the agent's context, not in this process), so this is enforced the same way the
@@ -653,7 +655,7 @@ const INSTRUCTIONS = `This server is the project's long-term memory. Use it PROA
 - When the user starts their day ("check in", "starting my day", "good morning"), call check_in — it returns the last working day's standup summary and loose threads. When they wrap up ("checkout", "done for today", "wrapping up"), call check_out following its two-step protocol: first with NO summary to receive the day's evidence harvested from disk, then IMMEDIATELY again with a short composed standup summary built strictly from that evidence AND rewritten through the humanizer skill so it reads like a person wrote it rather than generated text (facts unchanged; if the skill is unavailable, pass the plain draft with humanized: false instead of blocking). What check_in hands back the next morning is that stored text verbatim — never re-word it there.
 Always tell the user in one short line what you recorded. When unsure whether something is worth storing, ASK rather than logging noise. Skip trivial/transient issues. Never store secrets or credentials.`;
 
-const server = new McpServer({ name: "project-memory", version: "1.12.2" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "project-memory", version: "1.12.3" }, { instructions: INSTRUCTIONS });
 
 // ----------------------------- project memory (AGENTS.md) -----------------------------
 
@@ -899,7 +901,7 @@ server.registerTool("update_initiative",
 // ----------------------------- worklog (daily check-in/checkout + standup) -----------------------------
 
 server.registerTool("check_in",
-  { title: "Check in (start of day)", description: "Stamp the start of the working day and get the standup briefing. Call when the user says 'check in' / 'starting my day' / 'good morning'. Prunes worklog entries older than WORKLOG_KEEP_DAYS (default 10), closes any past day that was never checked out (reconstructing its evidence from disk), opens today's segment, and returns the LAST WORKING DAY's standup summary (Friday's, on a Monday) plus loose threads (active initiatives with open todos, open issues) — read that summary back to the user VERBATIM; it's what they say in standup, and it was already cleaned up by the humanizer skill at checkout time, so do not re-humanize, re-word or re-summarize it here. Safe to call again after a lunch break: a second check_in the same day just opens a new segment.", inputSchema: {} },
+  { title: "Check in (start of day)", description: "Stamp the start of the working day and get the standup briefing. Call when the user says 'check in' / 'starting my day' / 'good morning'. Prunes worklog entries older than WORKLOG_KEEP_DAYS (default 30), closes any past day that was never checked out (reconstructing its evidence from disk), opens today's segment, and returns the LAST WORKING DAY's standup summary (Friday's, on a Monday) plus loose threads (active initiatives with open todos, open issues) — read that summary back to the user VERBATIM; it's what they say in standup, and it was already cleaned up by the humanizer skill at checkout time, so do not re-humanize, re-word or re-summarize it here. Safe to call again after a lunch break: a second check_in the same day just opens a new segment.", inputSchema: {} },
   async () => {
     pruneWorklogs();
     const closed = closeDanglingDays();
