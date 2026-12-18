@@ -263,6 +263,22 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
 
 ## Changelog
 
+### v1.12.1
+- **Fix:** the default skill name was `humanize`; the skill is actually called
+  **`humanizer`**. In `blader/humanizer` v3.1.0 the plugin name, manifest name and
+  `SKILL.md` frontmatter name all agree on `humanizer`, and it ships exactly **one** skill —
+  so v1.12.0 shipped a default that matched nothing. The checkout instruction now also tells
+  the agent to match the skill loosely by name, since the id may be namespaced
+  (`humanizer:humanizer`) depending on the client. Pin it with `WORKLOG_HUMANIZE_SKILL`.
+- **Docs:** corrected what the skill does. The plugin directory advertises three skills
+  (`humanize`, `humanize-ig`, `voice-profiler`) and a voice fingerprint built from your own
+  writing; **none of that is in 3.1.0**. It is a *pattern remover* keyed to Wikipedia's
+  "Signs of AI writing" (26 patterns: not-X-but-Y contrasts, one-line closers, forced
+  triads, dashes, inflated claims, stock words, bold labels, filler). So the stored standup
+  reads less machine-made — not specifically like you. Wording changed from "in your own
+  voice" to "like a person wrote it" throughout, and the facts guard now also forbids
+  *adding* anything, matching the skill's own no-invention rule.
+
 ### v1.12.0
 - **Feature: the standup summary is now rewritten in your own voice before it's stored.**
   `check_out` gained a third step: draft from evidence → **rewrite with the `humanize`
