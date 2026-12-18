@@ -263,6 +263,24 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
 
 ## Changelog
 
+### v1.12.2
+- **Security/deps:** cleared the whole backlog of dependency advisories in one pass.
+  `@modelcontextprotocol/sdk` ^1.0.0 → **^1.32.3** and `zod` ^3.23.0 → **^4.6.7**, plus
+  `npm audit fix` for the transitives. **Prod tree is now 0 vulnerabilities** (was 8,
+  including 2 critical). Fixed: `cross-spawn` 7.0.6→7.1.2 (critical, Windows command/argument
+  injection), `proxy-addr` 2.0.7→2.0.8 (critical, IP spoofing via IPv4-mapped IPv6),
+  `body-parser` 2.3.0→2.4.0, `fast-uri` 3.1.4→3.1.9, `ip-address` 10.2.0→10.7.7,
+  `hono` 4.12.32→4.13.27, `@hono/node-server`→2.1.13, `qs` 6.15.2→6.17.2.
+  - **zod 4 is safe here:** the SDK declares `zod: "^3.25 || ^4.0"` in both 1.30 and 1.32, so
+    this isn't the breaking change it looked like. The server's schema usage (`z.string`,
+    `z.boolean`, `z.array`, `z.enum`, `.optional`, `.describe`) is unchanged, and the smoke
+    test exercises real `tools/call` validation against the new major.
+  - **Still outstanding, unchanged:** 6 advisories in the OPTIONAL `@xenova/transformers`
+    chain (`onnxruntime-web`, `onnx-proto`, `protobufjs`, `sharp`, `semver`). These only
+    clear via the breaking downgrade to transformers 1.4.2, deliberately not taken (see the
+    v1.8.3 note). They affect only the optional semantic-recall path — the recommended
+    container build already uses `npm ci --omit=optional`, which installs none of it.
+
 ### v1.12.1
 - **Fix:** the default skill name was `humanize`; the skill is actually called
   **`humanizer`**. In `blader/humanizer` v3.1.0 the plugin name, manifest name and
