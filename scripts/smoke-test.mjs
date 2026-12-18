@@ -130,9 +130,26 @@ async function main() {
   const co1 = await call("check_out", {});
   assert(co1.includes("Evidence harvested"), "first check_out should return harvested evidence");
   assert(co1.includes("smoke worklog issue"), "harvest should include the issue logged today");
-  assert(co1.includes("call check_out again"), "first check_out should instruct the two-pass summary call");
-  const co2 = await call("check_out", { summary: "- did smoke-test things" });
+  assert(/call check_out again/i.test(co1), "first check_out should instruct the two-pass summary call");
+  assert(co1.includes("humanize"), "first check_out should instruct the humanize rewrite step");
+
+  // Humanized path: a draft that differs from the final summary => humanized inferred true.
+  const co2 = await call("check_out", {
+    summary: "- shipped the thing, finally",
+    draft: "- Implemented and delivered the feature.",
+  });
   assert(co2.includes("standup summary recorded"), "second check_out should store the summary");
+  assert(co2.includes("Rewritten through"), "a humanized summary should be reported as rewritten");
+  const dayFile = join(scratchRoot, ".worklog", `${co2.match(/\d{4}-\d{2}-\d{2}/)[0]}.json`);
+  let day = JSON.parse(readFileSync(dayFile, "utf8"));
+  assert(day.humanized === true, "humanized should be inferred true when draft differs from summary");
+  assert(day.draft === "- Implemented and delivered the feature.", "pre-humanize draft should be stored");
+  assert(day.summary === "- shipped the thing, finally", "final summary should be the humanized text");
+
+  // Degraded path: skill unavailable => explicit humanized:false must be honoured, not inferred.
+  await call("check_out", { summary: "- plain draft only", humanized: false });
+  day = JSON.parse(readFileSync(dayFile, "utf8"));
+  assert(day.humanized === false, "explicit humanized:false must be honoured (client without skills)");
 
   child.kill();
   await exitPromise;
@@ -141,7 +158,7 @@ async function main() {
     env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot }, encoding: "utf8",
   });
   assert(st.status === 0, `standup subcommand should exit 0 (stderr: ${st.stderr})`);
-  assert(st.stdout.includes("did smoke-test things"), "standup subcommand should print the recorded summary");
+  assert(st.stdout.includes("plain draft only"), "standup subcommand should print the last recorded summary");
 
   rmSync(scratchRoot, { recursive: true, force: true });
 

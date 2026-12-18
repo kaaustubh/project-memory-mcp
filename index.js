@@ -145,6 +145,14 @@ function syncInitiativePointer(project, slug, title, status) {
 // weekend) are pruned on check_in. This is the server's first deliberately-deleting
 // feature: unlike the append-only memory files, a worklog is ephemeral by nature.
 const WORKLOG_KEEP_DAYS = Math.max(2, parseInt(process.env.WORKLOG_KEEP_DAYS || "10", 10) || 10);
+// The standup summary is rewritten in the user's own voice before it's stored, using a
+// Claude Code SKILL. An MCP server cannot invoke a skill itself (skills live in the agent's
+// context, not in this process), so this is enforced the same way the two-pass checkout is:
+// by an explicit instruction in the tool RESULT, which models follow more reliably than a
+// tool description. Default target is the `humanize` skill from the `humanizer` plugin
+// (github.com/blader/humanizer); override the name if yours differs, and note that clients
+// without Claude skills (Copilot CLI, Codex, ...) simply store the un-humanized draft.
+const WORKLOG_HUMANIZE_SKILL = process.env.WORKLOG_HUMANIZE_SKILL || "humanize";
 function pad2(n) { return String(n).padStart(2, "0"); }
 function tzSuffix(d = new Date()) {
   const off = -d.getTimezoneOffset();
@@ -633,10 +641,10 @@ const INSTRUCTIONS = `This server is the project's long-term memory. Use it PROA
 - After discovering a durable gotcha/workaround, call append_learning.
 - After the user corrects how you work, or states a durable preference (code style, workflow habit, a "from now on" rule), call remember_preference — scope "global" for a cross-project habit, "project" for one project. Preferences ride the auto-loaded AGENTS.md, so they come back next session and turn a one-time correction into a remembered pattern.
 - When the user names a multi-step effort with a codename (or says "track this as X" / "remember this under the name X"), call start_initiative so it's resumable by name from any future session — don't just track it in your own head or a session-local todo list. Call update_initiative proactively as todos complete or real progress happens, not just at session end. If the user references resuming past work WITHOUT an exact codename or project ("continue X", "where were we?"), call list_initiatives first instead of guessing.
-- When the user starts their day ("check in", "starting my day", "good morning"), call check_in — it returns the last working day's standup summary and loose threads. When they wrap up ("checkout", "done for today", "wrapping up"), call check_out following its two-step protocol: first with NO summary to receive the day's evidence harvested from disk, then IMMEDIATELY again with a short composed standup summary built strictly from that evidence.
+- When the user starts their day ("check in", "starting my day", "good morning"), call check_in — it returns the last working day's standup summary and loose threads. When they wrap up ("checkout", "done for today", "wrapping up"), call check_out following its two-step protocol: first with NO summary to receive the day's evidence harvested from disk, then IMMEDIATELY again with a short composed standup summary built strictly from that evidence AND rewritten through the humanize skill so it sounds like the user rather than generated text (facts unchanged; if the skill is unavailable, pass the plain draft with humanized: false instead of blocking). What check_in hands back the next morning is that stored text verbatim — never re-word it there.
 Always tell the user in one short line what you recorded. When unsure whether something is worth storing, ASK rather than logging noise. Skip trivial/transient issues. Never store secrets or credentials.`;
 
-const server = new McpServer({ name: "project-memory", version: "1.11.1" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "project-memory", version: "1.12.0" }, { instructions: INSTRUCTIONS });
 
 // ----------------------------- project memory (AGENTS.md) -----------------------------
 
@@ -882,7 +890,7 @@ server.registerTool("update_initiative",
 // ----------------------------- worklog (daily check-in/checkout + standup) -----------------------------
 
 server.registerTool("check_in",
-  { title: "Check in (start of day)", description: "Stamp the start of the working day and get the standup briefing. Call when the user says 'check in' / 'starting my day' / 'good morning'. Prunes worklog entries older than WORKLOG_KEEP_DAYS (default 10), closes any past day that was never checked out (reconstructing its evidence from disk), opens today's segment, and returns the LAST WORKING DAY's standup summary (Friday's, on a Monday) plus loose threads (active initiatives with open todos, open issues) — read that summary back to the user; it's what they say in standup. Safe to call again after a lunch break: a second check_in the same day just opens a new segment.", inputSchema: {} },
+  { title: "Check in (start of day)", description: "Stamp the start of the working day and get the standup briefing. Call when the user says 'check in' / 'starting my day' / 'good morning'. Prunes worklog entries older than WORKLOG_KEEP_DAYS (default 10), closes any past day that was never checked out (reconstructing its evidence from disk), opens today's segment, and returns the LAST WORKING DAY's standup summary (Friday's, on a Monday) plus loose threads (active initiatives with open todos, open issues) — read that summary back to the user VERBATIM; it's what they say in standup, and it was already rewritten in their voice by the humanize skill at checkout time, so do not re-humanize, re-word or re-summarize it here. Safe to call again after a lunch break: a second check_in the same day just opens a new segment.", inputSchema: {} },
   async () => {
     pruneWorklogs();
     const closed = closeDanglingDays();
@@ -913,18 +921,28 @@ server.registerTool("check_in",
   });
 
 server.registerTool("check_out",
-  { title: "Check out (end of day)", description: "Stamp the end of the working day and record a standup summary for the next morning. TWO-STEP PROTOCOL — follow it exactly: (1) when the user says 'checkout' / 'done for today' / 'wrapping up', call check_out with NO summary — it closes the day and returns the evidence harvested from disk (git commits across ALL repos, uncommitted WIP, memory writes, initiative progress); (2) compose a short first-person standup summary (3-6 bullets) STRICTLY from that returned evidence — the day may span sessions and clients you never saw, so NEVER summarize from your own recollection — and immediately call check_out AGAIN with the summary argument to store it. Calling with a summary again later just updates the stored summary. Works even if the user never checked in today (assumes start-of-day).", inputSchema: {
-      summary: z.string().optional().describe("The composed standup summary. OMIT on the first call; pass it on the immediate second call, composed strictly from the evidence the first call returned."),
+  { title: "Check out (end of day)", description: "Stamp the end of the working day and record a standup summary for the next morning. TWO-STEP PROTOCOL — follow it exactly: (1) when the user says 'checkout' / 'done for today' / 'wrapping up', call check_out with NO summary — it closes the day and returns the evidence harvested from disk (git commits across ALL repos, uncommitted WIP, memory writes, initiative progress); (2) compose a short first-person standup summary (3-6 bullets) STRICTLY from that returned evidence — the day may span sessions and clients you never saw, so NEVER summarize from your own recollection; (3) rewrite that draft with the humanize skill so it reads in the user's own voice (phrasing only — all facts, names and numbers must survive intact), then immediately call check_out AGAIN with the rewritten text as `summary`, the draft as `draft`, and `humanized` set. If the skill isn't available, pass the plain draft with `humanized: false` rather than blocking. Calling with a summary again later just updates the stored summary. Works even if the user never checked in today (assumes start-of-day).", inputSchema: {
+      summary: z.string().optional().describe("The FINAL standup summary, already rewritten through the humanize skill. OMIT on the first call; pass it on the immediate second call, composed strictly from the evidence the first call returned."),
+      draft: z.string().optional().describe("Optional: the pre-humanize draft, so the stored record shows what the rewrite changed and you can confirm no facts moved."),
+      humanized: z.boolean().optional().describe("Whether the humanize skill was actually applied. Pass false (and say so) when the skill isn't available, rather than blocking checkout. Inferred from `draft` when omitted."),
   } },
-  async ({ summary }) => {
+  async ({ summary, draft, humanized }) => {
     const date = localDate();
     const day = readWorklog(date) || { date, segments: [{ in: `${date}T00:00:00${tzSuffix()}`, out: null, implicit: true }], harvest: null, summary: null };
     for (const s of day.segments) if (!s.out) s.out = nowIso();
     day.harvest = harvestDay(day);
-    if (summary) day.summary = summary;
+    if (summary) {
+      day.summary = summary;
+      if (draft) day.draft = draft;
+      // Trust an explicit flag; otherwise infer it from a draft that actually differs.
+      day.humanized = humanized !== undefined ? humanized : !!(draft && draft.trim() !== summary.trim());
+    }
     writeWorklog(day);
     if (summary) {
-      return text(`Checked out — standup summary recorded for ${date}. It'll be returned at the next check_in, or any time via: npx -y ${PKG} standup\n\n${renderStandup(day)}`);
+      const note = day.humanized
+        ? `Rewritten through the ${WORKLOG_HUMANIZE_SKILL} skill.`
+        : `NOT humanized (${WORKLOG_HUMANIZE_SKILL} skill unavailable or skipped) — stored as written.`;
+      return text(`Checked out — standup summary recorded for ${date}. ${note} It'll be returned at the next check_in, or any time via: npx -y ${PKG} standup\n\n${renderStandup(day)}`);
     }
     return text([
       `Checked out ${date} at ${nowIso().slice(11, 16)}.${day.segments[0]?.implicit ? " (No check_in was recorded today — window assumed from start of day.)" : ""}`,
@@ -932,7 +950,10 @@ server.registerTool("check_out",
       "Evidence harvested from disk:",
       renderHarvest(day.harvest),
       "",
-      "NOW: compose a short first-person standup summary (3-6 bullets) STRICTLY from the evidence above, then call check_out again with it as the `summary` argument. Do not skip this second call.",
+      `NOW, in this order — do not skip the second call:`,
+      `  1. Draft a short first-person standup summary (3-6 bullets) STRICTLY from the evidence above. Invent nothing.`,
+      `  2. Rewrite that draft using the \`${WORKLOG_HUMANIZE_SKILL}\` skill, so it reads in the user's own voice instead of generated prose. Voice and phrasing ONLY — every project name, number, branch and commit reference must survive the rewrite unchanged; a standup is read aloud as fact. If the skill isn't available in this client, keep the plain draft and pass \`humanized: false\`, mentioning it in one line. Never block checkout on a missing skill.`,
+      `  3. Call check_out again with the rewritten text as \`summary\`, the pre-rewrite text as \`draft\`, and \`humanized\` set accordingly.`,
     ].join("\n"));
   });
 

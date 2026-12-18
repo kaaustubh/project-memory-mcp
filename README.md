@@ -263,6 +263,25 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
 
 ## Changelog
 
+### v1.12.0
+- **Feature: the standup summary is now rewritten in your own voice before it's stored.**
+  `check_out` gained a third step: draft from evidence → **rewrite with the `humanize`
+  skill** → store. The rewrite is phrasing-only and the instruction is explicit that every
+  project name, number, branch and commit reference must survive it unchanged, because a
+  standup is read aloud as fact. The pre-rewrite text is kept alongside as `draft`, plus a
+  `humanized` flag, so you can see exactly what the rewrite changed.
+  - Humanizing happens **once, at checkout (write time)** — not every morning at read time.
+    So `check_in` and the `standup` subcommand hand back the stored text verbatim, which
+    keeps the wording stable, avoids re-running the skill daily, and means the agent-free
+    `standup` command prints humanized text too.
+  - **Degrades cleanly.** An MCP server can't invoke a skill — skills live in the agent's
+    context — so this is enforced by instruction, the same way the two-pass checkout is. In
+    a client without Claude skills (Copilot CLI, Codex, …) or with the plugin absent, the
+    agent stores the plain draft with `humanized: false` and says so; checkout never blocks.
+  - Skill name is configurable via **`WORKLOG_HUMANIZE_SKILL`** (default `humanize`).
+    Pairs with the `humanizer` plugin (github.com/blader/humanizer), which builds a voice
+    fingerprint from your real writing — install it separately; it is not a dependency.
+
 ### v1.11.1
 - **Fix:** regenerated `package-lock.json` — it still declared `1.8.3` while `package.json`
   had moved through 1.9.0/1.10.0/1.11.0, because the release convention bumped the version
