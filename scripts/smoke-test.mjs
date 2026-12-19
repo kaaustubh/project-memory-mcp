@@ -31,7 +31,10 @@ function assert(cond, msg) {
 
 async function main() {
   const child = spawn(process.execPath, [indexPath], {
-    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot },
+    // UPDATE_CHECK off: CI must not depend on the npm registry being reachable, and the
+    // upgrade notice appends itself to the first tool result, which would skew assertions
+    // below. The notice itself is covered separately at the end of this file.
+    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off" },
     stdio: ["pipe", "pipe", "inherit"],
   });
 
@@ -155,14 +158,49 @@ async function main() {
   await exitPromise;
 
   const st = spawnSync(process.execPath, [indexPath, "standup"], {
-    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot }, encoding: "utf8",
+    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off" }, encoding: "utf8",
   });
   assert(st.status === 0, `standup subcommand should exit 0 (stderr: ${st.stderr})`);
   assert(st.stdout.includes("plain draft only"), "standup subcommand should print the last recorded summary");
 
+  // --- upgrade notice -------------------------------------------------------------
+  // Driven entirely off a pre-seeded cache file, so this stays offline and deterministic.
+  // A cached `latest` newer than the running server must ride along on the FIRST tool
+  // result and appear only once; an older or equal one must stay silent.
+  const noticeRe = /project-memory .* is available/;
+  for (const [latest, shouldWarn] of [["99.0.0", true], [initResp.result.serverInfo.version, false]]) {
+    writeFileSync(join(scratchRoot, ".update-check.json"), JSON.stringify({ checked: Date.now(), latest }));
+    const kid = spawn(process.execPath, [indexPath], {
+      env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot }, stdio: ["pipe", "pipe", "inherit"],
+    });
+    const texts = await new Promise((resolve) => {
+      const got = []; let buf = "", n = 0;
+      kid.stdout.on("data", (c) => {
+        buf += c.toString();
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line) continue;
+          const m = JSON.parse(line);   // throws if the notice ever corrupts the stream
+          if (m.id === 0) kid.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+          if (m.id > 0) got.push(m.result?.content?.[0]?.text ?? "");
+          if (m.id !== undefined && n < 2) {
+            n++;
+            kid.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name: "list_projects", arguments: {} } }) + "\n");
+          } else if (got.length >= 2) { kid.kill(); resolve(got); }
+        }
+      });
+      kid.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }) + "\n");
+      setTimeout(() => { kid.kill(); resolve(got); }, 10000);
+    });
+    const hits = texts.filter((t) => noticeRe.test(t)).length;
+    assert(hits === (shouldWarn ? 1 : 0), `cached latest ${latest}: expected ${shouldWarn ? 1 : 0} notice(s), got ${hits}`);
+    if (shouldWarn) assert(noticeRe.test(texts[0]), "the notice must ride on the FIRST tool result");
+  }
+
   rmSync(scratchRoot, { recursive: true, force: true });
 
-  console.log(`OK: server initialized as "${initResp.result.serverInfo.name}" v${initResp.result.serverInfo.version}, ${names.length} tools registered, initiatives + worklog lifecycles verified end-to-end.`);
+  console.log(`OK: server initialized as "${initResp.result.serverInfo.name}" v${initResp.result.serverInfo.version}, ${names.length} tools registered, initiatives + worklog lifecycles + upgrade notice verified end-to-end.`);
 }
 
 main().catch((e) => {

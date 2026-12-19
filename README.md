@@ -263,6 +263,18 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
 
 ## Changelog
 
+### v1.13.0
+- **Feature:** the server now tells you when a **newer version is published**. On startup it
+  asks npm for the latest release and, if it is ahead of the running one, appends a one-line
+  upgrade notice to the first tool result of the session, which is what actually reaches you
+  (stdout is the JSON-RPC stream, so nothing can be printed there, and stderr only lands in
+  a log nobody opens). Cheap and quiet by design: the answer is cached in
+  `ROOT/.update-check.json` for 24h so most sessions do no network at all, the request is
+  capped at 3s and never awaited, and any failure (offline, registry down, unwritable root)
+  simply means no notice. The notice appears **once per session**, never on an error, and
+  never during the `recall` hook, which runs on every prompt and stays fully offline. Turn
+  it off with `PROJECT_MEMORY_UPDATE_CHECK=off`.
+
 ### v1.12.3
 - **Change:** worklog retention default is now **30 days** (was 10). `WORKLOG_KEEP_DAYS`
   still overrides it. Ten days only covered a long weekend; a month means a holiday or a

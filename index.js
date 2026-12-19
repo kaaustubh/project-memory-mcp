@@ -25,7 +25,16 @@ const ROOT = process.env.PROJECT_MEMORY_ROOT
 const SKIP = new Set(["node_modules", ".git", ".memory-server", "screenshots", ".next", "dist", "build"]);
 
 const today = () => new Date().toISOString().slice(0, 10);
-const text = (t) => ({ content: [{ type: "text", text: t }] });
+// An available-upgrade line, appended ONCE per session to the first tool result that goes
+// out (set by checkForUpdate below). stdout belongs to the JSON-RPC stream so a notice can
+// never be printed there, and stderr only reaches a log file nobody opens; riding along on
+// a tool result is what actually reaches the user, because the agent relays what it got.
+let updateNotice = null;
+let updateNoticeSent = false;
+const text = (t) => {
+  if (updateNotice && !updateNoticeSent) { updateNoticeSent = true; t += updateNotice; }
+  return { content: [{ type: "text", text: t }] };
+};
 const err = (t) => ({ content: [{ type: "text", text: t }], isError: true });
 
 // --- project discovery (filesystem is the source of truth, so it never drifts) ---
@@ -334,6 +343,60 @@ function memoryItems(project) {
 // `npx @kaaustubh/project-memory-mcp install` registers this server with Claude Code +
 // Cursor, using the CURRENT directory as the projects root. Run it from your code folder.
 const PKG = "@kaaustubh/project-memory-mcp";
+// One source of truth for the version: reported to the client on initialize AND compared
+// against npm below. Bump this and package.json together on release.
+const VERSION = "1.13.0";
+
+// --- upgrade notice ----------------------------------------------------------------
+// Asks npm whether a newer release exists and, if so, rides a short line along on the
+// first tool result (see `text`). Deliberately cheap and silent on failure: the answer is
+// cached in ROOT/.update-check.json for UPDATE_CHECK_HOURS so most sessions do no network
+// at all, the fetch is capped at 3s and never awaited, and ANY error (offline, registry
+// down, unwritable ROOT) just leaves the notice unset. The subcommands all exit before
+// this runs, which matters most for `recall` — it fires on every prompt and must never
+// touch the network. Disable entirely with PROJECT_MEMORY_UPDATE_CHECK=off.
+const UPDATE_CHECK_HOURS = 24;
+const updateCheckEnabled = (process.env.PROJECT_MEMORY_UPDATE_CHECK || "").toLowerCase() !== "off";
+
+// -1 / 0 / 1 on the release numbers only. A prerelease suffix is ignored, so 1.13.0-rc1
+// never counts as newer than 1.13.0.
+function cmpVersion(a, b) {
+  const nums = (v) => String(v).split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
+  const x = nums(a), y = nums(b);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1;
+  return 0;
+}
+
+function setUpdateNotice(latest) {
+  if (cmpVersion(latest, VERSION) <= 0) return;   // also covers running ahead of npm locally
+  updateNotice =
+    `\n\n---\nproject-memory ${latest} is available (this server is ${VERSION}). Tell the user ` +
+    `once, in one line, then carry on — it has no bearing on the result above. To upgrade: ` +
+    `re-run \`npx -y ${PKG}@latest install\` from the projects root, then restart the editor so ` +
+    `the client respawns the server. Clients that launch it via \`npx -y\` pick the new version ` +
+    `up on their own at the next restart.`;
+}
+
+async function checkForUpdate() {
+  if (!updateCheckEnabled) return;
+  const cachePath = path.join(ROOT, ".update-check.json");
+  try {
+    const c = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    if (c.latest && Date.now() - (c.checked || 0) < UPDATE_CHECK_HOURS * 3600e3) return setUpdateNotice(c.latest);
+  } catch {}
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3000);
+    const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(PKG)}/latest`, {
+      signal: ctl.signal, headers: { accept: "application/json" },
+    });
+    clearTimeout(timer);
+    const latest = (await res.json())?.version;
+    if (!latest) return;
+    try { fs.writeFileSync(cachePath, JSON.stringify({ checked: Date.now(), latest })); } catch {}
+    setUpdateNotice(latest);
+  } catch {}
+}
 // Merges a project-memory entry into a JSON config file under `topKey` (e.g. "mcpServers"
 // or "servers"), preserving whatever else is already there. Non-fatal: a client whose
 // config dir can't be created/written (e.g. not installed on this machine) just gets skipped.
@@ -655,7 +718,7 @@ const INSTRUCTIONS = `This server is the project's long-term memory. Use it PROA
 - When the user starts their day ("check in", "starting my day", "good morning"), call check_in — it returns the last working day's standup summary and loose threads. When they wrap up ("checkout", "done for today", "wrapping up"), call check_out following its two-step protocol: first with NO summary to receive the day's evidence harvested from disk, then IMMEDIATELY again with a short composed standup summary built strictly from that evidence AND rewritten through the humanizer skill so it reads like a person wrote it rather than generated text (facts unchanged; if the skill is unavailable, pass the plain draft with humanized: false instead of blocking). What check_in hands back the next morning is that stored text verbatim — never re-word it there.
 Always tell the user in one short line what you recorded. When unsure whether something is worth storing, ASK rather than logging noise. Skip trivial/transient issues. Never store secrets or credentials.`;
 
-const server = new McpServer({ name: "project-memory", version: "1.12.3" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "project-memory", version: VERSION }, { instructions: INSTRUCTIONS });
 
 // ----------------------------- project memory (AGENTS.md) -----------------------------
 
@@ -1043,4 +1106,5 @@ server.registerTool("find_by_file",
     return text(out.join("\n\n"));
   });
 
+checkForUpdate().catch(() => {});   // fire-and-forget: must not delay startup or any tool
 await server.connect(new StdioServerTransport());
