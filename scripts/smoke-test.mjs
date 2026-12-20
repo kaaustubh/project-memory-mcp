@@ -34,7 +34,7 @@ async function main() {
     // UPDATE_CHECK off: CI must not depend on the npm registry being reachable, and the
     // upgrade notice appends itself to the first tool result, which would skew assertions
     // below. The notice itself is covered separately at the end of this file.
-    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off" },
+    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off", PROJECT_MEMORY_FEEDBACK: "off" },
     stdio: ["pipe", "pipe", "inherit"],
   });
 
@@ -158,7 +158,7 @@ async function main() {
   await exitPromise;
 
   const st = spawnSync(process.execPath, [indexPath, "standup"], {
-    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off" }, encoding: "utf8",
+    env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off", PROJECT_MEMORY_FEEDBACK: "off" }, encoding: "utf8",
   });
   assert(st.status === 0, `standup subcommand should exit 0 (stderr: ${st.stderr})`);
   assert(st.stdout.includes("plain draft only"), "standup subcommand should print the last recorded summary");
@@ -171,7 +171,7 @@ async function main() {
   for (const [latest, shouldWarn] of [["99.0.0", true], [initResp.result.serverInfo.version, false]]) {
     writeFileSync(join(scratchRoot, ".update-check.json"), JSON.stringify({ checked: Date.now(), latest }));
     const kid = spawn(process.execPath, [indexPath], {
-      env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot }, stdio: ["pipe", "pipe", "inherit"],
+      env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_FEEDBACK: "off" }, stdio: ["pipe", "pipe", "inherit"],
     });
     const texts = await new Promise((resolve) => {
       const got = []; let buf = "", n = 0;
@@ -198,9 +198,106 @@ async function main() {
     if (shouldWarn) assert(noticeRe.test(texts[0]), "the notice must ride on the FIRST tool result");
   }
 
+  // --- feedback ask ---------------------------------------------------------------
+  // Offline: driven by a seeded .feedback-ask.json. Each case spawns a fresh server, makes
+  // two list_projects calls, and returns every result text; every stdout line must parse.
+  const fbPath = join(scratchRoot, ".feedback-ask.json");
+  const upPath = join(scratchRoot, ".update-check.json");
+  const fbRe = /Aside for the user/;
+  const DAY = 86400e3;
+  const runCase = async (env) => {
+    const kid = spawn(process.execPath, [indexPath], {
+      env: { ...process.env, PROJECT_MEMORY_ROOT: scratchRoot, PROJECT_MEMORY_UPDATE_CHECK: "off", ...env },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    return new Promise((resolve) => {
+      const got = []; let buf = "", n = 0;
+      kid.stdout.on("data", (c) => {
+        buf += c.toString();
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line) continue;
+          const m = JSON.parse(line);   // throws if anything corrupts the stream
+          if (m.id === 0) kid.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+          if (m.id > 0) got.push(m.result?.content?.[0]?.text ?? "");
+          if (m.id !== undefined && n < 2) {
+            n++;
+            kid.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: n, method: "tools/call", params: { name: "list_projects", arguments: {} } }) + "\n");
+          } else if (got.length >= 2) { kid.kill(); resolve(got); }
+        }
+      });
+      kid.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "smoke", version: "1" } } }) + "\n");
+      setTimeout(() => { kid.kill(); resolve(got); }, 10000);
+    });
+  };
+  const fbHits = (texts) => texts.filter((x) => fbRe.test(x)).length;
+  const readFb = () => JSON.parse(readFileSync(fbPath, "utf8"));
+  const seed = (daysAgo, asked = 0) => writeFileSync(fbPath, JSON.stringify({ firstSeen: Date.now() - daysAgo * DAY, asked }));
+
+  // 1. no state file: no ask, state created with firstSeen set and asked 0
+  rmSync(fbPath, { force: true }); rmSync(upPath, { force: true });
+  let tx = await runCase({});
+  assert(tx.length === 2 && fbHits(tx) === 0, "feedback: first run must not ask");
+  assert(readFb().firstSeen > 0 && readFb().asked === 0, "feedback: first run should record firstSeen, asked 0");
+
+  // 2. 8 days old, not asked: exactly once, on the first result, and persisted
+  seed(8);
+  tx = await runCase({});
+  assert(fbHits(tx) === 1 && fbRe.test(tx[0]), "feedback: should appear exactly once, on the first result");
+  assert(readFb().asked > 0, "feedback: asked should be persisted after delivery");
+
+  // 3. already asked: silent
+  tx = await runCase({});
+  assert(fbHits(tx) === 0, "feedback: must not ask twice");
+
+  // 4. too soon
+  seed(2);
+  tx = await runCase({});
+  assert(fbHits(tx) === 0, "feedback: 2-day-old install must not ask");
+
+  // 5. disabled
+  seed(8);
+  tx = await runCase({ PROJECT_MEMORY_FEEDBACK: "off" });
+  assert(fbHits(tx) === 0, "feedback: PROJECT_MEMORY_FEEDBACK=off must silence the ask");
+  assert(readFb().asked === 0, "feedback: disabled run must not mark asked");
+
+  // 6. precedence: upgrade notice wins, feedback stays unasked
+  seed(8);
+  writeFileSync(upPath, JSON.stringify({ checked: Date.now(), latest: "99.0.0" }));
+  tx = await runCase({ PROJECT_MEMORY_UPDATE_CHECK: "" });
+  assert(tx.filter((x) => noticeRe.test(x)).length === 1, "feedback precedence: upgrade notice should appear");
+  assert(fbHits(tx) === 0, "feedback precedence: feedback must not appear alongside an upgrade notice");
+  assert(readFb().asked === 0, "feedback precedence: asked must stay 0");
+  rmSync(upPath, { force: true });
+
+  // 7. corrupt state file: server still works
+  writeFileSync(fbPath, "not json");
+  tx = await runCase({});
+  assert(tx.length === 2 && tx[0].length > 0, "feedback: corrupt state file must not break tool calls");
+
+  // 8. REGRESSION: a state object with no usable firstSeen must be treated as absent, not
+  //    as infinitely old. `Date.now() - (undefined || 0)` clears any age gate, so this
+  //    asked on the very first sight of such a file.
+  writeFileSync(fbPath, JSON.stringify({ asked: 0 }));
+  tx = await runCase({});
+  assert(fbHits(tx) === 0, "feedback: state without firstSeen must not ask immediately");
+  assert(readFb().firstSeen > 0, "feedback: state without firstSeen should be re-seeded");
+
+  // 9. REGRESSION (ordering): the ask may only be considered AFTER the update check has
+  //    settled. On a cache MISS checkForUpdate awaits the registry for up to 3s, so a
+  //    plain synchronous call before it left updateNotice null during that window: the
+  //    ask went out first and the upgrade notice followed on a later call in the SAME
+  //    session. Asserted against the source because reproducing a miss needs the network.
+  const src = readFileSync(indexPath, "utf8");
+  assert(/checkForUpdate\(\)[\s\S]{0,80}?\.finally\(\s*maybeAskForFeedback\s*\)/.test(src),
+    "feedback ordering: maybeAskForFeedback must run from checkForUpdate().finally()");
+  assert(!/^\s*maybeAskForFeedback\(\);/m.test(src),
+    "feedback ordering: maybeAskForFeedback must not be called before the update check settles");
+
   rmSync(scratchRoot, { recursive: true, force: true });
 
-  console.log(`OK: server initialized as "${initResp.result.serverInfo.name}" v${initResp.result.serverInfo.version}, ${names.length} tools registered, initiatives + worklog lifecycles + upgrade notice verified end-to-end.`);
+  console.log(`OK: server initialized as "${initResp.result.serverInfo.name}" v${initResp.result.serverInfo.version}, ${names.length} tools registered, initiatives + worklog lifecycles + upgrade notice + feedback ask verified end-to-end.`);
 }
 
 main().catch((e) => {

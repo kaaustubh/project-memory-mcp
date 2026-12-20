@@ -261,7 +261,32 @@ For a new project under the root, create `<project>/CLAUDE.md` containing `@AGEN
 and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
 `## Run / build / test`, `## Decisions`, `## Learnings` sections.
 
+## Settings (environment variables)
+
+Everything below is optional; the defaults are what you get out of the box. Nothing the
+server does sends your data anywhere, and no setting changes that.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PROJECT_MEMORY_ROOT` | parent dir of the script | The folder of projects to use as memory. Set this in your MCP client config. |
+| `WORKLOG_KEEP_DAYS` | `30` | How many days of worklog day-files to keep; older ones are pruned on `check_in`. Minimum 2. |
+| `WORKLOG_HUMANIZE_SKILL` | `humanizer` | The skill id used to rewrite a standup summary at checkout. Pin it if your client namespaces skill ids. |
+| `PROJECT_MEMORY_UPDATE_CHECK` | on | `off` disables the npm check and the "newer version available" line. |
+| `PROJECT_MEMORY_FEEDBACK` | on | `off` silences the one-time feedback ask. |
+| `PROJECT_MEMORY_HOOK` | on | `off` is a per-session kill switch for the opt-in Stop hook. |
+| `PROJECT_MEMORY_RECALL` | on | `off` is a per-session kill switch for the opt-in auto-recall hook. |
+
 ## Changelog
+
+### v1.14.0
+- **Feature:** a **one-time feedback ask**. Once per install, after the server has been in use
+  for 7 days, a single line rides along on a tool result asking the user to say which parts
+  they actually use (a link to the GitHub Discussions thread). The first run only records a
+  timestamp in `ROOT/.feedback-ask.json` and never asks; the ask is marked done only when it
+  is really delivered, so a session that never calls a tool does not use it up. It is fully
+  offline, never appears on an error, and never alongside an upgrade notice (the upgrade
+  notice wins; the ask waits for a later session). Nothing is sent anywhere. Turn it off with
+  `PROJECT_MEMORY_FEEDBACK=off`.
 
 ### v1.13.0
 - **Feature:** the server now tells you when a **newer version is published**. On startup it
@@ -273,7 +298,8 @@ and a `<project>/AGENTS.md` with `## What this is`, `## Stack & layout`,
   capped at 3s and never awaited, and any failure (offline, registry down, unwritable root)
   simply means no notice. The notice appears **once per session**, never on an error, and
   never during the `recall` hook, which runs on every prompt and stays fully offline. Turn
-  it off with `PROJECT_MEMORY_UPDATE_CHECK=off`.
+  it off with `PROJECT_MEMORY_UPDATE_CHECK=off`. (Related: `PROJECT_MEMORY_FEEDBACK=off` silences the
+  one-time feedback ask added in v1.14.0.)
 
 ### v1.12.3
 - **Change:** worklog retention default is now **30 days** (was 10). `WORKLOG_KEEP_DAYS`
