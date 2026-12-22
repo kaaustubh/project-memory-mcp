@@ -143,6 +143,29 @@ decisions, and every bug/issue faced during development.
   thought, and it reverses the "nothing leaves your machine" posture the whole tool is built
   on). Local counting is a prerequisite for either, so it is the safe first step whenever
   this is picked up. Do NOT add phone-home behaviour without explicit consent plumbing.
+- **2026-12-22 — the worklog has no home for work that isn't code.** Surfaced by a reader of
+  the LinkedIn post about check_in/check_out, and it is a fair hit. `harvestDay()` reads
+  exactly four sources (`git log`, `git status --porcelain`, memory writes dated that day,
+  initiative-file mtimes), so a day spent on calls or on paper harvests empty and
+  `renderHarvest` correctly returns "(no commits, WIP, memory writes, or initiative activity
+  found in the window)". The deeper issue is the memory SHAPES, not the harvest: a decision,
+  a bug and a learning each have a home, and "two hours scoping with the client, no code" has
+  none, so it either gets dressed up as a decision or vanishes. Note the evidence rule is
+  advisory, not enforced — `summary` is unvalidated free text, so anything the user actually
+  tells the agent is still storable; the "strictly from evidence" wording exists to stop the
+  model confabulating a day, not to lock the field.
+  **Cheap fix that stays in posture:** teach `harvestDay()` a second, non-git evidence source
+  — files modified under `ROOT` inside the window. Offline, zero config, and it also covers
+  EXISTING users' days spent in a spreadsheet, a doc or Figma, which `git log` cannot see
+  either. **Do NOT reach for calendar/email/chat integration**: it needs network plus OAuth
+  scopes and would reverse the offline, nothing-leaves-your-machine posture that drove the
+  v1.14.0 decision to ask users rather than measure them.
+  **Related framing, worth not re-litigating:** this tool is developer-only at four layers
+  (every client `install` targets is a coding environment; a "project" is a dir with an
+  `AGENTS.md`; the evidence model requires `.git`; the vocabulary is symptom/cause/fix). That
+  is a deliberate fit, not a defect — evidence-over-recollection only works because devs emit
+  machine-readable evidence as a side effect of working. Broadening to non-devs is a different,
+  weaker product, not a port.
 - v1.6.0 landed SEMANTIC recall (optional local embeddings) — the long-deferred lever, now done for the recall hook + `reindex`. Still keyword-only: `search_issues` and `search_memory` (the interactive MCP tools). Extending them to semantic is the obvious next step (embed()/cosine() + the per-project cache already exist; each tool handler is async so it can `await embed()`), left out only to keep this release scoped to the auto-recall path.
 - `ROOT/.update-check.json` (v1.13.0) and `ROOT/.feedback-ask.json` (v1.14.0) join `.worklog/` as derived dot-files written at the
   projects root; harmless when ROOT is a plain folder, but gitignore it if anyone ever points
